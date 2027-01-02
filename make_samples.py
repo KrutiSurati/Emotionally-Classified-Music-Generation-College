@@ -25,7 +25,9 @@ def main():
                      "predicted_valence": round(clips[0]["valence"], 2),
                      "predicted_arousal": round(clips[0]["arousal"], 2),
                      "distance_first_clip": round(first["distance"], 2),
-                     "distance_best_of_3": round(clips[0]["distance"], 2),
+                     "distance_best": round(clips[0]["distance"], 2),
+                     "is_piano": clips[0]["is_piano"],
+                     "piano_clips": sum(c["is_piano"] for c in clips),
                      "prompt": prompt})
     table = pd.DataFrame(rows)
     table.to_csv(out / "scores.csv", index=False)

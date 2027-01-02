@@ -2,30 +2,34 @@
 import librosa
 import numpy as np
 import torch
-from transformers import AutoProcessor, MusicgenForConditionalGeneration
+from transformers import (ASTFeatureExtractor, ASTForAudioClassification,
+                          AutoProcessor, MusicgenForConditionalGeneration)
 
+from find_piano import OTHERS, TAGGER
+from find_piano import SR as TAGGER_SR
 from model import EmotionCNN
 from preprocess import SR, log_mel
 
 MODEL_ID = "facebook/musicgen-small"   # weights are CC-BY-NC 4.0
-TOKENS_PER_SEC = 50
+CLIP_SEC = 8              # same length as the clips in the piano evaluation
+MAX_NEW_TOKENS = 403      # 50 tokens per second, plus 3 for MusicGen's delay pattern
 
 
-def build_prompt(valence, arousal, style="instrumental"):
-    """Turn a point on the valence-arousal plane (-1..1) into a text prompt."""
+def build_prompt(valence, arousal):
+    """Turn a point on the valence-arousal plane (-1..1) into a piano prompt."""
     if arousal > 0.33:
-        energy = "fast tempo, energetic, driving drums"
+        energy = "fast lively tempo, loud, busy rhythmic notes"
     elif arousal < -0.33:
-        energy = "slow tempo, calm, soft and gentle"
+        energy = "slow tempo, soft and gentle, sparse notes"
     else:
-        energy = "medium tempo, steady rhythm"
+        energy = "moderate tempo, flowing notes"
     if valence > 0.33:
-        mood = "happy, uplifting, major key"
+        mood = "bright, cheerful, major key"
     elif valence < -0.33:
-        mood = "sad, dark, minor key" if arousal <= 0.33 else "tense, angry, minor key"
+        mood = "melancholic, minor key" if arousal <= 0.33 else "tense, dramatic, minor key"
     else:
-        mood = "neutral, reflective mood"
-    return f"{style} music, {mood}, {energy}"
+        mood = "reflective mood"
+    return f"solo piano recital, only one piano, {mood}, {energy}"
 
 
 class MoodGenerator:
@@ -39,6 +43,20 @@ class MoodGenerator:
         self.classifier = EmotionCNN()
         self.classifier.load_state_dict(saved["model"])
         self.classifier.eval()
+        self.extractor = ASTFeatureExtractor.from_pretrained(TAGGER)
+        self.tagger = ASTForAudioClassification.from_pretrained(TAGGER).to(self.device).eval()
+        self.tag_index = {name: i for i, name in self.tagger.config.id2label.items()}
+
+    def piano_check(self, audio, min_piano=0.2, max_other=0.1):
+        """Same test that selected the DEAM piano songs."""
+        y = librosa.resample(audio, orig_sr=self.sample_rate, target_sr=TAGGER_SR)
+        inputs = self.extractor(y, sampling_rate=TAGGER_SR, return_tensors="pt").to(self.device)
+        with torch.no_grad():
+            probs = torch.sigmoid(self.tagger(**inputs).logits)[0]
+        piano = probs[self.tag_index["Piano"]].item()
+        other = max(probs[self.tag_index[name]].item() for name in OTHERS)
+        return {"piano": piano, "other": other,
+                "is_piano": piano >= min_piano and other <= max_other}
 
     def score(self, audio):
         """Return the classifier's (valence, arousal) for one clip."""
@@ -47,18 +65,22 @@ class MoodGenerator:
         with torch.no_grad():
             return self.classifier(((x - self.mean) / self.std)[None])[0].tolist()
 
-    def generate(self, valence, arousal, seconds=8, candidates=3, style="instrumental"):
-        """Generate several clips and order them by closeness to the target mood."""
-        prompt = build_prompt(valence, arousal, style)
+    def generate(self, valence, arousal, candidates=6):
+        """Generate clips; piano ones come first, ordered by closeness to the target."""
+        prompt = build_prompt(valence, arousal)
         inputs = self.processor(text=[prompt] * candidates, padding=True,
                                 return_tensors="pt").to(self.device)
         out = self.musicgen.generate(**inputs, do_sample=True, guidance_scale=3,
-                                     max_new_tokens=int(seconds * TOKENS_PER_SEC))
+                                     max_new_tokens=MAX_NEW_TOKENS)
         clips = []
         for i in range(candidates):
-            audio = out[i, 0].cpu().numpy().astype(np.float32)
+            audio = out[i, 0, :CLIP_SEC * self.sample_rate].cpu().numpy().astype(np.float32)
             audio = audio / max(1.0, float(np.abs(audio).max()))   # avoid clipping
             v, a = self.score(audio)
             clips.append({"audio": audio, "valence": v, "arousal": a, "index": i,
-                          "distance": float(np.hypot(v - valence, a - arousal))})
-        return prompt, sorted(clips, key=lambda c: c["distance"])
+                          "distance": float(np.hypot(v - valence, a - arousal)),
+                          **self.piano_check(audio)})
+        # Passing clips rank by mood; failing ones follow, most piano-like first.
+        clips.sort(key=lambda c: (not c["is_piano"],
+                                  c["distance"] if c["is_piano"] else c["other"] - c["piano"]))
+        return prompt, clips
