@@ -1,0 +1,5 @@
+mood,target_valence,target_arousal,predicted_valence,predicted_arousal,distance_first_clip,distance_best,is_piano,piano_clips,prompt
+happy_energetic,0.6,0.6,-0.13,0.01,1.29,0.94,True,6,"solo piano recital, only one piano, bright, cheerful, major key, fast lively tempo, loud, busy rhythmic notes"
+happy_calm,0.6,-0.6,-0.4,-0.42,1.04,1.02,True,3,"solo piano recital, only one piano, bright, cheerful, major key, slow tempo, soft and gentle, sparse notes"
+sad_calm,-0.6,-0.6,-0.57,-0.6,0.19,0.03,True,4,"solo piano recital, only one piano, melancholic, minor key, slow tempo, soft and gentle, sparse notes"
+tense_energetic,-0.6,0.6,-0.14,-0.1,1.0,0.83,True,5,"solo piano recital, only one piano, tense, dramatic, minor key, fast lively tempo, loud, busy rhythmic notes"
